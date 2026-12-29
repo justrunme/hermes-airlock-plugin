@@ -573,3 +573,68 @@ def test_config_helpers_and_demo_constants_are_opt_in_only() -> None:
     assert len(DEMO_PUBLIC_KEY_HEX) == 64
     with pytest.raises(TypeError):
         AirlockClient()  # type: ignore[call-arg]
+
+
+# ── Receipt ID path safety ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "receipt_id",
+    [
+        "",
+        ".",
+        "..",
+        "../admin",
+        "abc/def",
+        "abc?x=1",
+        "abc#frag",
+        " ",
+        "\t",
+        "abc def",
+        "abc\ndef",
+    ],
+)
+def test_get_receipt_text_rejects_unsafe_receipt_id(receipt_id: str) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, text="should-not-be-fetched")
+
+    with AirlockClient("https://airlock.test", transport=_mock_transport(handler)) as client:
+        with pytest.raises(AirlockError, match="invalid receipt_id"):
+            client.get_receipt_text(receipt_id)
+    assert calls == []
+
+
+def test_get_receipt_text_rejects_non_string_receipt_id() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, text="should-not-be-fetched")
+
+    with AirlockClient("https://airlock.test", transport=_mock_transport(handler)) as client:
+        with pytest.raises(AirlockError, match="invalid receipt_id"):
+            client.get_receipt_text(None)  # type: ignore[arg-type]
+        with pytest.raises(AirlockError, match="invalid receipt_id"):
+            client.get_receipt_text(123)  # type: ignore[arg-type]
+    assert calls == []
+
+
+def test_get_receipt_text_accepts_safe_receipt_id() -> None:
+    calls: list[str] = []
+    receipt_id = "abcDEF._-09"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path == f"/api/receipt/{receipt_id}":
+            return httpx.Response(200, text='{"ok": true}')
+        return httpx.Response(404, json={"detail": "missing"})
+
+    with AirlockClient("https://airlock.test", transport=_mock_transport(handler)) as client:
+        text = client.get_receipt_text(receipt_id)
+    assert text == '{"ok": true}'
+    assert calls == [f"https://airlock.test/api/receipt/{receipt_id}"]
+    assert "?" not in calls[0]
+    assert "#" not in calls[0]

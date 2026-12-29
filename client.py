@@ -9,11 +9,16 @@ replayed onto another origin or downgraded to HTTP with the command body.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Optional
 
 import httpx
 
 from .config import ConfigError, require_https_base_url
+
+# Path-safe receipt identifiers only: no slashes, dots-as-segments, query, or fragment.
+_RECEIPT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_RECEIPT_ID_MAX_LEN = 128
 
 
 class AirlockError(RuntimeError):
@@ -22,6 +27,19 @@ class AirlockError(RuntimeError):
     def __init__(self, message: str, *, status_code: Optional[int] = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+def _require_safe_receipt_id(receipt_id: object) -> str:
+    """Fail closed on anything that could alter the request path or URL."""
+    if (
+        not isinstance(receipt_id, str)
+        or not receipt_id
+        or receipt_id in (".", "..")
+        or len(receipt_id) > _RECEIPT_ID_MAX_LEN
+        or _RECEIPT_ID_RE.fullmatch(receipt_id) is None
+    ):
+        raise AirlockError("invalid receipt_id")
+    return receipt_id
 
 
 class AirlockClient:
@@ -112,8 +130,9 @@ class AirlockClient:
         return data
 
     def get_receipt_text(self, receipt_id: str) -> str:
+        safe_id = _require_safe_receipt_id(receipt_id)
         try:
-            response = self._client.get(f"/api/receipt/{receipt_id}")
+            response = self._client.get(f"/api/receipt/{safe_id}")
         except httpx.HTTPError as e:
             raise AirlockError(f"Airlock unreachable: {e}") from e
         if 300 <= response.status_code < 400:
@@ -123,7 +142,7 @@ class AirlockClient:
             )
         if response.status_code >= 400:
             raise AirlockError(
-                f"Airlock HTTP {response.status_code} fetching receipt {receipt_id}",
+                f"Airlock HTTP {response.status_code} fetching receipt {safe_id}",
                 status_code=response.status_code,
             )
         return response.text
